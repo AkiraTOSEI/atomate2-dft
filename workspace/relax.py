@@ -2,6 +2,7 @@
 import argparse
 import os
 from atomate2.vasp.jobs.core import RelaxMaker
+from atomate2.vasp.flows.mp import MPGGADoubleRelaxStaticMaker
 from jobflow import run_locally
 from pymatgen.core import Structure
 from jobflow import SETTINGS
@@ -28,7 +29,7 @@ structure = Structure.from_file(poscar_file)
 print("Structure from MP:", structure)
 # make a relax job to optimise the structure
 
-relax_job = RelaxMaker().make(structure)
+relax_job = MPGGADoubleRelaxStaticMaker().make(structure)
 
 
 # run the job
