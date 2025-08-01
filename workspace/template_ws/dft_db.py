@@ -96,12 +96,25 @@ def _energy_and_formula(vasprun_path: Path) -> Tuple[float, str]:
     formula = v.final_structure.composition.reduced_formula
     return e, formula
 
+def _is_recordable_id(material_id: str) -> bool:
+    """DBに記録してよいIDか判定（mp- または agm- で始まる）"""
+    if not material_id:
+        return False
+    mid = material_id.strip().lower()
+    return mid.startswith("mp-") or mid.startswith("agm")
+
 def record_static_energy_to_db(
     mp_id: str,
     db_path: Path = DB_DEFAULT,
     relax_root: Optional[Path] = None,
     save_poscar_dir: Optional[Path] = None,   # ← 追加
 ) -> Dict[str, Any]:
+    
+
+    if not _is_recordable_id(mp_id):
+        print(f"[DB] skip: '{mp_id}' does not start with 'mp-' or 'agm-'. No DB write.")
+        return None
+    
     vasprun_path = _latest_vasprun_in_relax(mp_id, relax_root=relax_root)
     v = Vasprun(str(vasprun_path), parse_dos=False, parse_projected_eigen=False, parse_potcar_file=False)
 
@@ -126,6 +139,8 @@ def record_static_energy_to_db(
     }
     _update_db(Path(db_path), rec)
     return rec
+
+
 
 def record_exists(mp_id: str, db_path: Path = DB_DEFAULT) -> bool:
     """material_id=mp_id のレコードがDBにあるかを返す。"""
