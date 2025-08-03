@@ -45,12 +45,30 @@
 # CSVファイルのパス
 CSV_FILE="./poscars/material_summary.csv"
 
+# 今流れているジョブの確認
+echo "Getting initial job IDs..."
+qstat -u afujii | grep "afujii" | awk '{print $1}' | cut -d'.' -f1 > initial_jobs.txt
+echo "Initial job IDs saved to initial_jobs.txt:"
+cat initial_jobs.txt
+
 # 実行モード（relax, static, relax_static など）
 CAL_MODE="relax"
-
 # ヘッダーをスキップし、3列目（mp_id）を取り出して1行ずつ処理
 tail -n +2 "$CSV_FILE" | cut -d, -f3 | grep -v '^$' | while read -r mp_id; do
   echo "bash submit_job.sh \"$mp_id\" \"$CAL_MODE\""
   bash submit_job.sh "$mp_id" "$CAL_MODE"
   # break  # 🔒 1件だけで止める
 done
+
+# 流したジョブの確認をする
+qstat -u afujii | grep "afujii" | awk '{print $1}' | cut -d'.' -f1 > current_jobs.txt
+### Find newly submitted jobs
+new_jobs=$(comm -23 <(sort current_jobs.txt) <(sort initial_jobs.txt))
+echo "Newly submitted job IDs:"
+echo "$new_jobs"
+### Save new job IDs to file
+echo "$new_jobs" > new_jobs.txt
+
+# ジョブの完了を待ち、convex hullを計算する
+nohup ./check_jobs_completion_and_convex_hull_result.sh > check_jobs.log 2>&1 &
+disown

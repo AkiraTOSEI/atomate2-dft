@@ -43,11 +43,16 @@ for subdir in ./proposed_poscars/*/; do
     chmod +x "${workspace_dir}"/*.sh 2>/dev/null
     echo "  Copied template files to $workspace_dir/"
     
-    # 5. cd into workspace and run test_echo.sh
-    echo "  Entering $workspace_dir and running test_echo.sh..."
+    # 5. cd into workspace and run submit_all_jobs.sh
+    echo "  Entering $workspace_dir and running submit_all_jobs.sh..."
     (
-        cd "$workspace_dir" && ./test_echo.sh
+        cd "$workspace_dir" && ./submit_all_jobs.sh
     )
+    ## 5. cd into workspace and run test_echo.sh
+    #echo "  Entering $workspace_dir and running test_echo.sh..."
+    #(
+    #    cd "$workspace_dir" && ./test_echo.sh
+    #)
     
     echo "  Completed processing $subdir_name"
     echo "----------------------------------------"

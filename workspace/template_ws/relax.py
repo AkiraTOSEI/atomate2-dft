@@ -111,7 +111,7 @@ def main() -> int:
     args = parse_args()
     mp_id = args.mp_id
 
-    # a) 事前スキップ
+    ## a) 事前スキップ
     if should_skip(mp_id):
         print(f"[SKIP] {mp_id} は既に {DB_PATH} に記録済みのため、DFTをスキップします。")
         return 0

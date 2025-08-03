@@ -54,6 +54,16 @@ fi
 # --- create logs directory if it doesn't exist ---
 mkdir -p logs
 
+
+### 以下の処理は、jobの投入時間が長くなるため、コメントアウト。relax.pyの中で計算済みのファイルが存在するか確認し、存在しない場合のみ計算を行うようにする 
+# should_skip.pyを使い、すでに計算済みのファイルが存在するか確認. 存在するなら1を返し、計算を続行するなら0を返す
+#SKIP_FILE="skip_files/${MP_ID}.skip"
+#python should_skip.py "$MP_ID"
+#if [ -f "$SKIP_FILE" ]; then
+#  echo "✅ Skip file found: $SKIP_FILE. Skipping job submission."
+#  exit 0
+#fi
+
 # --- ジョブ投入分岐 ---
 if [ "$CAL_MODE" = "relax_static" ]; then
   echo "🚀 Submitting RELAX job for $MP_ID"
