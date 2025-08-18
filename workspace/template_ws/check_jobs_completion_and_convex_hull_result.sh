@@ -24,4 +24,8 @@ rm -f initial_jobs.txt current_jobs.txt new_jobs.txt running_jobs.txt
 
 # Convex hullの計算と結果のコピーを行う
 python compute_convex_hull.py
-./check_jobs_completion.sh
+./copy_vasp_results.sh
+
+# 計算ディレクトリの削除
+rm -rf mp-*_relaxation agm*_relaxation
+rm -rf __pycache__ logs/mp-* logs/agm*
