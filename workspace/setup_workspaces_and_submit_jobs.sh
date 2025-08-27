@@ -40,6 +40,7 @@ for subdir in ./proposed_poscars/*/; do
     # 4. Copy .sh and .py files from template_ws to workspace
     cp ./template_ws/*.sh "${workspace_dir}/" 2>/dev/null
     cp ./template_ws/*.py "${workspace_dir}/" 2>/dev/null
+    cp ./template_ws/should_skip* "${workspace_dir}/" 2>/dev/null
     chmod +x "${workspace_dir}"/*.sh 2>/dev/null
     echo "  Copied template files to $workspace_dir/"
     
