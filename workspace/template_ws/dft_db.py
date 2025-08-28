@@ -2,6 +2,11 @@ import json, os, tempfile, fcntl
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 from pymatgen.io.vasp.outputs import Vasprun
+from atomate2.vasp.flows.mp import MPGGADoubleRelaxStaticMaker
+import re
+from typing import Dict, Any
+from pymatgen.io.vasp.inputs import VaspInput, Incar, Potcar
+from pymatgen.core import Structure
 
 
 DB_DEFAULT = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
@@ -96,13 +101,96 @@ def _energy_and_formula(vasprun_path: Path) -> Tuple[float, str]:
     formula = v.final_structure.composition.reduced_formula
     return e, formula
 
+
+def extract_params_from_vasp_input(vasp_input: VaspInput) -> Dict[str, Any]:
+    """
+    VaspInput (vasp_input.incar, vasp_input.potcar) から
+    Materials Project 互換の params を返す関数。
+
+    Args:
+        vasp_input (VaspInput): Pymatgen VaspInput
+
+    Returns:
+        dict: {"run_type": str, "is_hubbard": bool, "hubbards": dict}
+    """
+    incar: Incar = vasp_input.incar
+    potcar: Potcar = vasp_input.potcar
+
+    # --- POTCAR のシンボル順を抽出 ---
+    raw_symbols = potcar.symbols  # e.g. ["Li_sv", "Fe_pv", "O"]
+    elems = [re.match(r"^[A-Z][a-z]?", s).group(0) for s in raw_symbols]
+
+    # --- run_type 判定 ---
+    if incar.get("METAGGA") not in (None, "None"):
+        run_type = str(incar.get("METAGGA"))
+    elif incar.get("LHFCALC", False):
+        run_type = "HYB"
+    else:
+        ldau = bool(incar.get("LDAU", False))
+        ldauu = incar.get("LDAUU", [])
+        # 配列に直す
+        if isinstance(ldauu, str):
+            ldauu = [float(x) for x in ldauu.split()]
+        has_positive_u = any(float(u) > 0 for u in ldauu)
+        run_type = "GGA+U" if (ldau and has_positive_u) else "GGA"
+
+    # --- Hubbard 辞書作成 ---
+    is_hubbard = bool(incar.get("LDAU", False))
+    hubbards: Dict[str, float] = {}
+    if is_hubbard:
+        ldaul = incar.get("LDAUL", [])
+        ldauu = incar.get("LDAUU", [])
+        # 文字列ならリスト化
+        if isinstance(ldaul, str):
+            ldaul = [int(x) for x in ldaul.split()]
+        if isinstance(ldauu, str):
+            ldauu = [float(x) for x in ldauu.split()]
+        # 長さを POTCAR の元素数に合わせる
+        n = len(elems)
+        if len(ldaul) < n: ldaul += [-1] * (n - len(ldaul))
+        if len(ldauu) < n: ldauu += [0.0] * (n - len(ldauu))
+
+        for el, lval, uval in zip(elems, ldaul, ldauu):
+            if int(lval) >= 0 and float(uval) > 0.0:
+                hubbards[el] = float(uval)
+
+    return {
+        "run_type": run_type,
+        "is_hubbard": is_hubbard,
+        "hubbards": hubbards,
+    }
+
+import glob
+
 def record_static_energy_to_db(
     mp_id: str,
     db_path: Path = DB_DEFAULT,
     relax_root: Optional[Path] = None,
     save_poscar_dir: Optional[Path] = None,   # ← 追加
 ) -> Dict[str, Any]:
-    vasprun_path = _latest_vasprun_in_relax(mp_id, relax_root=relax_root)
+    
+    flow_maker = MPGGADoubleRelaxStaticMaker()
+    static_maker = flow_maker.static_maker
+    gen = static_maker.input_set_generator  # VaspInputGenerator
+    
+    try:
+        vasprun_path = _latest_vasprun_in_relax(mp_id, relax_root=relax_root)
+        
+    except FileNotFoundError:
+        # 計算結果が見つからない、つまり計算が収束しなかった等で失敗した場合は、ダミー値を登録する
+        print(f"[warn] vasprun not found for {mp_id}, recording dummy values.")
+        poscar_path = glob.glob(str(Path(relax_root)/"*/POSCAR"))[-1]
+        structure = Structure.from_file(poscar_path)
+        vasp_input = gen.get_input_set(structure)
+        run_parmas = extract_params_from_vasp_input(vasp_input)
+        return {
+            "material_id": mp_id,
+            "formula": structure.reduced_formula,
+            "total_Energy": 999.9,
+            "run_type": run_parmas["run_type"],
+            "is_hubbard": run_parmas["is_hubbard"],
+            "hubbards": run_parmas["hubbards"],
+        }
     v = Vasprun(str(vasprun_path), parse_dos=False, parse_projected_eigen=False, parse_potcar_file=False)
 
     total_Energy = float(v.final_energy)
@@ -111,6 +199,12 @@ def record_static_energy_to_db(
     # ここで static であることをログしたい場合
     ibrion = v.incar.get("IBRION", None); nsw = v.incar.get("NSW", None)
     print(f"[pick] {vasprun_path} (IBRION={ibrion}, NSW={nsw})")
+
+    # poscarファイルから、ハバードパラメータを読み取る
+    poscar_path = vasprun_path.parent / "POSCAR.gz"
+    structure = Structure.from_file(poscar_path)
+    vasp_input = gen.get_input_set(structure)
+    run_parmas = extract_params_from_vasp_input(vasp_input)
 
     # POSCAR 保存（任意）
     if save_poscar_dir is not None:
@@ -123,6 +217,9 @@ def record_static_energy_to_db(
         "material_id": mp_id,
         "formula": formula,
         "total_Energy": total_Energy,
+        "run_type": run_parmas["run_type"],
+        "is_hubbard": run_parmas["is_hubbard"],
+        "hubbards": run_parmas["hubbards"],
     }
     _update_db(Path(db_path), rec)
     return rec
