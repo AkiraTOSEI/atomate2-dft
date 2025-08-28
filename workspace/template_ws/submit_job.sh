@@ -58,7 +58,7 @@ mkdir -p logs
 ### 以下の処理は、jobの投入時間が長くなるため、コメントアウト。relax.pyの中で計算済みのファイルが存在するか確認し、存在しない場合のみ計算を行うようにする 
 # should_skip.pyを使い、すでに計算済みのファイルが存在するか確認. 存在するなら1を返し、計算を続行するなら0を返す
 SKIP_FILE="skip_files/${MP_ID}.skip"
-./should_skip mp-1018134_relaxed
+./should_skip $MP_ID
 if [ -f "$SKIP_FILE" ]; then
   echo "✅ Skip file found: $SKIP_FILE. Skipping job submission."
   exit 0
