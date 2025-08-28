@@ -29,3 +29,4 @@ python compute_convex_hull.py
 # 計算ディレクトリの削除
 rm -rf mp-*_relaxation agm*_relaxation
 rm -rf __pycache__ logs/mp-* logs/agm*
+rm check_jobs.log
