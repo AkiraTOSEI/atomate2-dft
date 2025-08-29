@@ -136,12 +136,14 @@ def main() -> int:
     )
 
     # e) static の vasprun から DB 記録 & 緩和構造保存
-    record_static_energy_to_db(
-        mp_id,
-        db_path=DB_PATH,
-        relax_root=Path.cwd(),
-        save_poscar_dir=RELAXED_POSCAR_DIR,
-    )
+    # 提案材料は、保存しない。
+    if mp_id.startswith("mp-") or mp_id.startswith("agm") :
+        record_static_energy_to_db(
+            mp_id,
+            db_path=DB_PATH,
+            relax_root=Path.cwd(),
+            save_poscar_dir=RELAXED_POSCAR_DIR,
+        )
 
     return 0
 

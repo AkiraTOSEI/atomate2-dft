@@ -42,8 +42,11 @@
 ###############################################################################
 
 
+
 # CSVファイルのパス
-CSV_FILE="./poscars/material_summary.csv"
+workspace_dir="$(pwd -P)"          # ← $(...) が必須。-Pで物理パス
+echo "  Activated workspace: $workspace_dir"
+CSV_FILE="$workspace_dir/poscars/material_summary.csv"
 
 # 今流れているジョブの確認
 echo "Getting initial job IDs..."

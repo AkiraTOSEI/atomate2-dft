@@ -13,9 +13,8 @@ while true; do
         echo "All submitted jobs have finished!"
         break
     else
-        echo "Jobs still running: $still_running"
-        echo "Waiting 5 seconds..."
-        sleep 5
+        echo "Jobs still running. Waiting 30 seconds..."
+        sleep 30
     fi
 done
 
@@ -23,10 +22,11 @@ done
 rm -f initial_jobs.txt current_jobs.txt new_jobs.txt running_jobs.txt
 
 # Convex hullの計算と結果のコピーを行う
+conda activate atomate2
 python compute_convex_hull.py
 ./copy_vasp_results.sh
 
 # 計算ディレクトリの削除
 rm -rf mp-*_relaxation agm*_relaxation
 rm -rf __pycache__ logs/mp-* logs/agm*
-rm check_jobs.log
+tail -n 50 check_jobs.log > check_jobs.log

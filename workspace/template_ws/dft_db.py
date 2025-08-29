@@ -178,12 +178,11 @@ def record_static_energy_to_db(
         
     except FileNotFoundError:
         # 計算結果が見つからない、つまり計算が収束しなかった等で失敗した場合は、ダミー値を登録する
-        print(f"[warn] vasprun not found for {mp_id}, recording dummy values.")
-        poscar_path = glob.glob(str(Path(relax_root)/"*/POSCAR"))[-1]
+        poscar_path = glob.glob(str(Path(relax_root)/f"{mp_id}_relaxation/*/POSCAR"))[-1]
         structure = Structure.from_file(poscar_path)
         vasp_input = gen.get_input_set(structure)
         run_parmas = extract_params_from_vasp_input(vasp_input)
-        return {
+        dummy_rec = {
             "material_id": mp_id,
             "formula": structure.reduced_formula,
             "total_Energy": 999.9,
@@ -191,6 +190,9 @@ def record_static_energy_to_db(
             "is_hubbard": run_parmas["is_hubbard"],
             "hubbards": run_parmas["hubbards"],
         }
+        _update_db(Path(db_path), dummy_rec)
+        raise RuntimeError(f"vasprun not found for {mp_id}, recorded dummy values.")
+    
     v = Vasprun(str(vasprun_path), parse_dos=False, parse_projected_eigen=False, parse_potcar_file=False)
 
     total_Energy = float(v.final_energy)
