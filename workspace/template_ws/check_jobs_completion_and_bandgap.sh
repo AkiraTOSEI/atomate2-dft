@@ -22,7 +22,7 @@ done
 rm -f initial_jobs.txt current_jobs.txt new_jobs.txt running_jobs.txt
 
 # Convex hullの計算と結果のコピーを行う
-conda activate atomate2
+source activate atomate2
 python calculate_bandgap.py
 
 # 計算ディレクトリの削除
