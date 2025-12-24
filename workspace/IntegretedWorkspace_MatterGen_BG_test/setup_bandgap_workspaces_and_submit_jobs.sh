@@ -13,6 +13,9 @@
 #
 #   # 入力ルート変更:
 #   ./setup_bandgap_workspaces_and_submit_jobs.sh -p ./my_poscars -e exp2 -w ""
+#
+#   # 提案ディレクトリ全件（experiment未指定）:
+#   ./setup_bandgap_workspaces_and_submit_jobs.sh -p ./proposed_poscars_bandgap -t ../template_ws
 set -euo pipefail
 shopt -s nullglob
 
@@ -23,7 +26,7 @@ Usage:
 
 Options:
   -p, --poscars-root PATH    入力ルート (default: ./proposed_poscars_bandgap)
-  -e, --experiment NAME      experiment 名 (optional)
+  -e, --experiment NAME      experiment 名 (optional, 指定時はそのサブディレクトリのみ処理)
   -w, --workspace-dir PATH   作業ディレクトリのベース (default: test, empty -> current)
   -t, --template-dir PATH    テンプレートディレクトリ (default: ./template_ws)
       --dry-run              submit を行わず、作業ディレクトリ作成のみ
@@ -51,8 +54,8 @@ die() {
   exit 1
 }
 
-process_vasp_file() {
-  local vasp_file="$1"
+process_input_dir() {
+  local current_input_dir="$1"
   local experiment_name="$2"
   local workspace_base=""
   local workspace_root=""
@@ -74,21 +77,18 @@ process_vasp_file() {
 
   mkdir -p "$workspace_root"
 
-  subdir_name="$(basename "$vasp_file")"
-  subdir_name="${subdir_name%.vasp}"
+  subdir_name="$(basename "$current_input_dir")"
   workspace_path="${workspace_root}/ws__${subdir_name}"
 
-  echo "Processing input file: $vasp_file"
+  echo "Processing input directory: $current_input_dir"
   stage="$(mktemp -d "${workspace_path}.staging.XXXX")"
 
   mkdir -p "$stage/poscars" "$stage/logs"
   echo "  Created directory: $workspace_path"
   echo "  Created directory: ${workspace_path}/poscars"
 
-  cp "$vasp_file" "$stage/poscars/"
-  printf "dummy1,dummy2,mp_id,dummy3\n,,%s,\n" "$subdir_name" > "$stage/poscars/material_summary.csv"
-  echo "  Copied file into ${stage}/poscars/"
-  echo "  Generated material_summary.csv for ${subdir_name}"
+  rsync -a --delete "${current_input_dir}"/ "${stage}/poscars"/
+  echo "  Copied files from ${current_input_dir} to ${stage}/poscars/"
 
   rsync -a "$template_dir"/ "$stage"/
   chmod +x "$stage"/*.sh 2>/dev/null || true
@@ -162,23 +162,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -n "$experiment" ]; then
-  input_dir="${poscars_root}/${experiment}"
-else
-  input_dir="${poscars_root}"
-fi
-
-[ -d "$input_dir" ] || die "Input directory not found: $input_dir"
+[ -d "$poscars_root" ] || die "Input directory not found: $poscars_root"
 [ -d "$template_dir" ] || die "template directory not found: $template_dir"
 
-vasp_files=("${input_dir}"/*.vasp)
-if [ ${#vasp_files[@]} -eq 0 ]; then
-  die "No .vasp files found in: $input_dir"
+if [ -n "$experiment" ]; then
+  input_dir="${poscars_root}/${experiment}"
+  [ -d "$input_dir" ] || die "Input directory not found: $input_dir"
+  process_input_dir "$input_dir" "$experiment"
+else
+  processed_any=0
+  for subdir in "$poscars_root"/*/; do
+    [ -d "$subdir" ] || continue
+    process_input_dir "${subdir%/}" ""
+    processed_any=1
+  done
+  if [ "$processed_any" -eq 0 ]; then
+    die "No subdirectories found in: $poscars_root"
+  fi
 fi
-
-for vasp_file in "${vasp_files[@]}"; do
-  [ -f "$vasp_file" ] || continue
-  process_vasp_file "$vasp_file" "$experiment"
-done
 
 echo "All inputs processed successfully!"
