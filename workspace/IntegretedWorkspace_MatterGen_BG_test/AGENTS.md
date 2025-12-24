@@ -5,6 +5,7 @@
 ## 許可される調査
 - 調査系コマンドは確認なしで実行してよい  
   例: `ls`, `find`, `tree`, `cat`, `sed -n`, `rg`, `git status`, `git diff`, `git log` など
+- 特に `git status` と `git diff` は確認なしで実行してよい
 - ただし、調査のためであっても **破壊的操作**（例: `rm -rf`, `git reset --hard`, `git clean -fdx` 等）は行わない
 
 ## 変更方針
