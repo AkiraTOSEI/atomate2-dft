@@ -11,6 +11,7 @@ Options:
   -p, --poscars-root PATH    入力ルート (default: ./proposed_poscars_bandgap)
   -e, --experiment NAME      experiment 名 (optional)
   -w, --workspace-dir PATH   作業ディレクトリのベース (default: test, empty -> current)
+  -t, --template-dir PATH    テンプレートディレクトリ (default: ./template_ws)
       --dry-run              submit を行わず、作業ディレクトリ作成のみ
   -h, --help                 このヘルプを表示
 
@@ -25,6 +26,9 @@ Examples:
 
   # 入力ルート変更:
   ./setup_bandgap_workspaces_and_submit_jobs.sh -p ./my_poscars -e exp2 -w ""
+
+  # テンプレートディレクトリ変更:
+  ./setup_bandgap_workspaces_and_submit_jobs.sh -t ../template_ws -e exp1 --dry-run
 EOF
 }
 
@@ -36,6 +40,7 @@ die() {
 poscars_root="./proposed_poscars_bandgap"
 experiment=""
 workspace_dir="test"
+template_dir="./template_ws"
 dry_run=0
 
 while [ $# -gt 0 ]; do
@@ -53,6 +58,11 @@ while [ $# -gt 0 ]; do
     -w|--workspace-dir)
       [ $# -ge 2 ] || die "Missing value for $1"
       workspace_dir="$2"
+      shift 2
+      ;;
+    -t|--template-dir)
+      [ $# -ge 2 ] || die "Missing value for $1"
+      template_dir="$2"
       shift 2
       ;;
     --dry-run)
@@ -76,7 +86,7 @@ else
 fi
 
 [ -d "$input_dir" ] || die "Input directory not found: $input_dir"
-[ -d "./template_ws" ] || die "template_ws directory not found: ./template_ws"
+[ -d "$template_dir" ] || die "template directory not found: $template_dir"
 
 vasp_files=("${input_dir}"/*.vasp)
 if [ ${#vasp_files[@]} -eq 0 ]; then
@@ -111,7 +121,7 @@ for vasp_file in "${vasp_files[@]}"; do
   cp "$vasp_file" "$stage/poscars/"
   echo "  Copied file to ${stage}/poscars/$(basename "$vasp_file")"
 
-  rsync -a ./template_ws/ "$stage"/
+  rsync -a "$template_dir"/ "$stage"/
   chmod +x "$stage"/*.sh 2>/dev/null || true
   echo "  Staged template files into $stage/"
 
