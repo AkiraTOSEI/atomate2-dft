@@ -1,4 +1,18 @@
 #!/bin/bash
+# Usage:
+#   setup_bandgap_workspaces_and_submit_jobs.sh [options]
+#
+# Examples:
+#   # dry-run（デフォルトの test 配下に作成）:
+#   ./setup_bandgap_workspaces_and_submit_jobs.sh --experiment exp1 --dry-run
+#   => ./test/exp1/ws__<name>
+#
+#   # 実行（workspace_dir を空にしてカレント配下に作成し、投入まで行う）:
+#   ./setup_bandgap_workspaces_and_submit_jobs.sh --experiment exp1 --workspace-dir ""
+#   => ./exp1/ws__<name> を作成し submit を実行
+#
+#   # 入力ルート変更:
+#   ./setup_bandgap_workspaces_and_submit_jobs.sh -p ./my_poscars -e exp2 -w ""
 set -euo pipefail
 shopt -s nullglob
 
@@ -37,17 +51,14 @@ die() {
   exit 1
 }
 
-process_input_dir() {
-  local current_input_dir="$1"
+process_vasp_file() {
+  local vasp_file="$1"
   local experiment_name="$2"
-  local vasp_files=()
   local workspace_base=""
   local workspace_root=""
-
-  vasp_files=("${current_input_dir}"/*.vasp)
-  if [ ${#vasp_files[@]} -eq 0 ]; then
-    return 1
-  fi
+  local subdir_name=""
+  local workspace_path=""
+  local stage=""
 
   if [ -z "$workspace_dir" ]; then
     workspace_base="."
@@ -63,47 +74,48 @@ process_input_dir() {
 
   mkdir -p "$workspace_root"
 
-  for vasp_file in "${vasp_files[@]}"; do
-    subdir_name="$(basename "$vasp_file" .vasp)"
-    workspace_path="${workspace_root}/ws__${subdir_name}"
+  subdir_name="$(basename "$vasp_file")"
+  subdir_name="${subdir_name%.vasp}"
+  workspace_path="${workspace_root}/ws__${subdir_name}"
 
-    echo "Processing input: $vasp_file"
-    stage="$(mktemp -d "${workspace_path}.staging.XXXX")"
+  echo "Processing input file: $vasp_file"
+  stage="$(mktemp -d "${workspace_path}.staging.XXXX")"
 
-    mkdir -p "$stage/poscars" "$stage/logs"
-    echo "  Created directory: $workspace_path"
-    echo "  Created directory: ${workspace_path}/poscars"
+  mkdir -p "$stage/poscars" "$stage/logs"
+  echo "  Created directory: $workspace_path"
+  echo "  Created directory: ${workspace_path}/poscars"
 
-    cp "$vasp_file" "$stage/poscars/"
-    echo "  Copied file to ${stage}/poscars/$(basename "$vasp_file")"
+  cp "$vasp_file" "$stage/poscars/"
+  printf "dummy1,dummy2,mp_id,dummy3\n,,%s,\n" "$subdir_name" > "$stage/poscars/material_summary.csv"
+  echo "  Copied file into ${stage}/poscars/"
+  echo "  Generated material_summary.csv for ${subdir_name}"
 
-    rsync -a "$template_dir"/ "$stage"/
-    chmod +x "$stage"/*.sh 2>/dev/null || true
-    echo "  Staged template files into $stage/"
+  rsync -a "$template_dir"/ "$stage"/
+  chmod +x "$stage"/*.sh 2>/dev/null || true
+  echo "  Staged template files into $stage/"
 
-    if mv -T "$stage" "$workspace_path" 2>/dev/null; then
-      :
-    else
-      rm -rf "$workspace_path"
-      mv "$stage" "$workspace_path"
-    fi
-    echo "  Activated workspace: $workspace_path"
+  if mv -T "$stage" "$workspace_path" 2>/dev/null; then
+    :
+  else
+    rm -rf "$workspace_path"
+    mv "$stage" "$workspace_path"
+  fi
+  echo "  Activated workspace: $workspace_path"
 
-    date +"%F %T %z" > "$workspace_path/.READY"
-    echo "  Marked ready: $workspace_path/.READY"
+  date +"%F %T %z" > "$workspace_path/.READY"
+  echo "  Marked ready: $workspace_path/.READY"
 
-    if [ "$dry_run" -eq 1 ]; then
-      echo "  DRY RUN: skip submit for $workspace_path"
-    else
-      echo "  Entering $workspace_path and running submit_all_jobs_bandgap.sh..."
-      (
-        cd "$workspace_path" && ./submit_all_jobs_bandgap.sh
-      )
-    fi
+  if [ "$dry_run" -eq 1 ]; then
+    echo "  DRY RUN: skip submit for $workspace_path"
+  else
+    echo "  Entering $workspace_path and running submit_all_jobs_bandgap.sh..."
+    (
+      cd "$workspace_path" && bash submit_all_jobs_bandgap.sh
+    )
+  fi
 
-    echo "  Completed processing $subdir_name"
-    echo "----------------------------------------"
-  done
+  echo "  Completed processing $subdir_name"
+  echo "----------------------------------------"
 
   return 0
 }
@@ -159,23 +171,14 @@ fi
 [ -d "$input_dir" ] || die "Input directory not found: $input_dir"
 [ -d "$template_dir" ] || die "template directory not found: $template_dir"
 
-if ! process_input_dir "$input_dir" "$experiment"; then
-  if [ -n "$experiment" ]; then
-    die "No .vasp files found in: $input_dir"
-  fi
-
-  processed_any=0
-  for subdir in "$poscars_root"/*/; do
-    [ -d "$subdir" ] || continue
-    subdir_name="$(basename "$subdir")"
-    if process_input_dir "${subdir%/}" "$subdir_name"; then
-      processed_any=1
-    fi
-  done
-
-  if [ "$processed_any" -eq 0 ]; then
-    die "No .vasp files found in: $poscars_root or its subdirectories"
-  fi
+vasp_files=("${input_dir}"/*.vasp)
+if [ ${#vasp_files[@]} -eq 0 ]; then
+  die "No .vasp files found in: $input_dir"
 fi
+
+for vasp_file in "${vasp_files[@]}"; do
+  [ -f "$vasp_file" ] || continue
+  process_vasp_file "$vasp_file" "$experiment"
+done
 
 echo "All inputs processed successfully!"
