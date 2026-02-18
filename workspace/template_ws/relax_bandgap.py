@@ -33,6 +33,17 @@ from pathlib import Path
 # ============================================================================
 from pymatgen.core import Structure
 from atomate2.vasp.flows.mp import MPGGADoubleRelaxStaticMaker
+from atomate2.vasp.jobs.mp import MPGGAStaticMaker
+from atomate2.vasp.sets.mp import MPGGAStaticSetGenerator
+#from atomate2.vasp.jobs.core import NonSCFMaker
+#from atomate2.vasp.powerups import update_vasp_custodian_handlers
+#from atomate2.vasp.powerups import update_user_potcar_functional
+#from custodian.vasp.handlers import VaspErrorHandler
+#from atomate2.vasp.flows.core import BandStructureMaker, RelaxBandStructureMaker
+#from atomate2.vasp.flows.mp import MPGGADoubleRelaxMaker
+#from atomate2.vasp.jobs.mp import MPGGAStaticMaker
+#from atomate2.vasp.jobs.core import NonSCFMaker
+#from atomate2.vasp.sets.core import NonSCFSetGenerator
 from jobflow import run_locally, JobStore, SETTINGS
 from maggma.stores import MemoryStore
 
@@ -115,8 +126,15 @@ def main() -> int:
     structure = load_structure_from_poscar(mp_id)
     print("Structure from MP:", structure)  # デバッグ出力（元のロジックを維持）
 
-    # c) フロー生成（MPGGADoubleRelaxStaticMaker）
-    flow = MPGGADoubleRelaxStaticMaker().make(structure)
+    """旧バンドギャップ計算コード """
+
+    # c) フロー生成（final static のみ NEDOS=2001）
+    static_maker = MPGGAStaticMaker(
+        input_set_generator=MPGGAStaticSetGenerator(
+            user_incar_settings={"NEDOS": 2001},
+        )
+    )
+    flow = MPGGADoubleRelaxStaticMaker(static_maker=static_maker).make(structure)
 
     # d) Mongo不要の JobStore を用いてローカル実行
     docs_store = MemoryStore()  # 永続化したければ JSONStore 等に差し替え
@@ -129,6 +147,61 @@ def main() -> int:
         create_folders=True,  # job_000001 などを先に切る
         root_dir=root_dir,
     )
+    """MatterGen再現用"""
+    """
+    # ここがポイント：
+    # - relax 部分を MPGGADoubleRelaxMaker（MP の GGA relax）
+    # - band 部分の static を MPGGAStaticMaker（MP の GGA static）
+    relax_bs_maker = RelaxBandStructureMaker(
+        relax_maker=MPGGADoubleRelaxMaker(),
+        band_structure_maker=BandStructureMaker(
+            static_maker=MPGGAStaticMaker(),
+            bs_maker=NonSCFMaker(
+                input_set_generator=NonSCFSetGenerator(
+                    inherit_incar=["ENCUT", "PREC", "ISPIN", "GGA", "LASPH", "LREAL"],
+                    auto_ispin=False,   # ISPIN は前計算の値をそのまま使う
+                ),
+            ),
+        ),
+    )
+
+    flow = relax_bs_maker.make(structure)
+    flow = update_user_potcar_functional(flow, "PBE_54_W_HASH")
+    
+    # --- ここから NBANDS(auto_nbands) 回避のための追記 ---
+
+    # 2. ここで「auto_nbands」だけ custodian 側で無視させる
+    #    - VaspErrorHandler が扱う全エラーキーを取得
+    subset = list(VaspErrorHandler.error_msgs.keys())
+
+    #    - auto_nbands があれば削除（無いバージョンでも安全）
+    if "auto_nbands" in subset:
+        subset.remove("auto_nbands")
+
+    #    - auto_nbands を除いた VaspErrorHandler を定義
+    nonscf_handlers = (VaspErrorHandler(errors_subset_to_catch=subset),)
+
+    # 3. フロー全体の VASP ジョブに対して、このハンドラを上書き
+    #    ※ class_filter を指定すると手元の atomate2 ではバグるので未指定にする
+    flow = update_vasp_custodian_handlers(
+        flow,
+        custom_handlers=nonscf_handlers,
+        # class_filter は渡さない：全 Vasp ジョブの VaspErrorHandler を差し替える
+    )
+
+    # 4. あとは以前と同じように run_locally
+    docs_store = MemoryStore()
+    store = JobStore(docs_store=docs_store)
+
+    root_dir = Path(f"{mp_id}_relax_bs").resolve()
+    run_locally(
+        flow,
+        store=store,
+        create_folders=True,
+        root_dir=root_dir,
+    )
+    """
+
 
     return 0
 
