@@ -33,7 +33,7 @@
 
 # --- Check input arguments ---
 if [ $# -lt 2 ]; then
-  echo "❌ Usage: $0 mp-XXX [relax | relax_static]"
+  echo "❌ Usage: $0 mp-XXX [relax | static]"
   exit 1
 fi
 
@@ -64,15 +64,12 @@ if [ -f "$SKIP_FILE" ]; then
   exit 0
 fi
 
-# --- ジョブ投入分岐 ---
-if [ "$CAL_MODE" = "relax_static" ]; then
-  echo "🚀 Submitting RELAX job for $MP_ID"
-  RELAX_JOB_ID=$(qsub -v MP_ID=$MP_ID,CAL_MODE=relax -N relax_$MP_ID -o logs/${MP_ID}_relax.log run_vasp.sh)
-
-  echo "🚀 Submitting STATIC job for $MP_ID (after relax job completes)"
-  qsub -v MP_ID=$MP_ID,CAL_MODE=static -N static_$MP_ID -o logs/${MP_ID}_static.log -W depend=afterok:$RELAX_JOB_ID run_vasp.sh
-
-else
-  echo "🚀 Submitting $CAL_MODE job for $MP_ID"
-  qsub -v MP_ID=$MP_ID,CAL_MODE=$CAL_MODE -N ${CAL_MODE}_$MP_ID -o logs/${MP_ID}_${CAL_MODE}.log run_vasp.sh
+# --- CAL_MODE validation ---
+if [ "$CAL_MODE" != "relax" ] && [ "$CAL_MODE" != "static" ]; then
+  echo "❌ Unsupported CAL_MODE: $CAL_MODE"
+  echo "✅ Supported modes: relax, static"
+  exit 1
 fi
+
+echo "🚀 Submitting $CAL_MODE job for $MP_ID"
+qsub -v MP_ID=$MP_ID,CAL_MODE=$CAL_MODE -N ${CAL_MODE}_$MP_ID -o logs/${MP_ID}_${CAL_MODE}.log run_vasp.sh

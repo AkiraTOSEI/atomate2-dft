@@ -26,7 +26,7 @@ conda activate atomate2
 python compute_convex_hull.py
 ./copy_vasp_results.sh
 
-# 計算ディレクトリの削除
+# 計算ディレクトリの削除（検証時は保持）
 rm -rf mp-*_relaxation agm*_relaxation
 rm -rf __pycache__ logs/mp-* logs/agm*
 tail -n 50 check_jobs.log > check_jobs.log

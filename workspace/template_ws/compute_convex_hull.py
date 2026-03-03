@@ -1,491 +1,477 @@
 #!/usr/bin/env python3
 
-import pandas as pd
+from __future__ import annotations
+
 import json
 import re
-import fcntl
-import tempfile
-import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional
-from collections import defaultdict
-from datetime import datetime
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
-from pymatgen.core import Structure, Composition
-from pymatgen.entries.computed_entries import ComputedEntry
-from pymatgen.analysis.phase_diagram import PhaseDiagram, PDPlotter
-from tqdm import tqdm
 import matplotlib.pyplot as plt
+import pandas as pd
+from pymatgen.analysis.phase_diagram import PDPlotter, PhaseDiagram
+from pymatgen.core import Composition, Element, Structure
+from pymatgen.entries.compatibility import MaterialsProject2020Compatibility
+from pymatgen.entries.computed_entries import ComputedStructureEntry
+from pymatgen.io.vasp.outputs import Vasprun
 
 
-def load_material_ids(csv_path: str) -> List[str]:
-    """Load material IDs from CSV file."""
+DFT_DB_PATH = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
+DFT_RELAXED_DIR = Path("/home/afujii/coding/atomate_dft/data/DFT_relaxed")
+MATERIAL_SUMMARY_CSV = Path("./poscars/material_summary.csv")
+OUTPUT_ALL_CSV = Path("./e_above_hull_analysis.csv")
+OUTPUT_PROPOSAL_CSV = Path("./poscars/e_above_hull_results.csv")
+OUTPUT_PHASE_DIAGRAM = Path("./phase_diagram.png")
+
+
+@dataclass
+class MaterialSummaryRow:
+    material_id: str
+    source: str
+
+
+@dataclass
+class MaterialRecord:
+    material_id: str
+    source: str
+    structure: Structure
+    total_energy: float
+    run_type: str
+    is_hubbard: bool
+    hubbards: Dict[str, float]
+
+
+def chemsys_by_atomic_number(elements: Sequence[str]) -> str:
+    uniq = sorted({str(e) for e in elements}, key=lambda e: Element(e).Z, reverse=True)
+    return "-".join(uniq)
+
+
+def reduced_formula(value: Composition | Structure | str) -> str:
+    if isinstance(value, Structure):
+        comp = value.composition
+    elif isinstance(value, Composition):
+        comp = value
+    else:
+        comp = Composition(value)
+    return comp.reduced_formula
+
+
+def normalize_chemsys(chemsys: str) -> str:
+    elems = [e.strip() for e in chemsys.replace(",", "-").split("-") if e.strip()]
+    if not elems:
+        raise ValueError(f"Invalid chemsys: {chemsys!r}")
+    return chemsys_by_atomic_number(elems)
+
+
+def is_static_incar(incar: Dict[str, Any]) -> bool:
+    ibrion = incar.get("IBRION")
+    nsw = incar.get("NSW")
+    return (ibrion == -1) or (nsw == 0)
+
+
+def canonical_source(source_raw: str, material_id: str) -> str:
+    source = str(source_raw).strip().lower()
+    if source in {"proposal", "proposed", "target"}:
+        return "proposal"
+    if source in {"mp", "materials_project", "materialsproject"}:
+        return "mp"
+    if source in {"alex", "agm", "alexandria"}:
+        return "alex"
+    if material_id.startswith("mp-"):
+        return "mp"
+    if material_id.startswith("agm"):
+        return "alex"
+    return "proposal"
+
+
+def load_material_summary(csv_path: Path) -> List[MaterialSummaryRow]:
+    if not csv_path.exists():
+        raise FileNotFoundError(f"material_summary.csv not found: {csv_path}")
     df = pd.read_csv(csv_path)
-    return df['mp_id'].tolist()
+    if "mp_id" not in df.columns:
+        raise ValueError(f"'mp_id' column is required in {csv_path}")
 
+    source_col = "source" if "source" in df.columns else ("source_type" if "source_type" in df.columns else None)
+    if source_col is None:
+        raise ValueError(f"'source' (or 'source_type') column is required in {csv_path}")
 
-def load_dft_database(json_path: str) -> Dict[str, float]:
-    """Load DFT database and create material_id -> total_Energy mapping."""
-    with open(json_path, 'r') as f:
-        data = json.load(f)
-    
-    energy_dict = {}
-    for material_id, entry in data.items():
-        energy_dict[material_id] = entry['total_Energy']
-    
-    return energy_dict
-
-
-def get_chemical_system(elements) -> str:
-    """Get chemical system string from elements (e.g., 'Li-O')."""
-    symbols = sorted([elem.symbol for elem in elements])
-    return "-".join(symbols)
-
-
-def match_structures_and_energies(material_ids: List[str], 
-                                energy_dict: Dict[str, float],
-                                structure_dir: str) -> List[Tuple[str, Structure, float]]:
-    """Match structures with energies for valid entries."""
-    valid_entries = []
-    skipped_no_energy = 0
-    skipped_no_structure = 0
-    
-    for material_id in tqdm(material_ids, desc="Processing materials"):
-        # Check if energy exists
-        if material_id not in energy_dict:
-            skipped_no_energy += 1
+    rows: List[MaterialSummaryRow] = []
+    seen_ids = set()
+    for _, rec in df.iterrows():
+        material_id = str(rec["mp_id"]).strip()
+        if not material_id or material_id.lower() == "nan" or material_id in seen_ids:
             continue
-        
-        # Check if structure file exists - try different naming patterns
-        structure_path = Path(structure_dir) / f"{material_id}_dft_relaxed.vasp"
-        if not structure_path.exists():
-            # Try alternative naming pattern
-            structure_path = Path(structure_dir) / f"{material_id}.vasp"
-            if not structure_path.exists():
-                skipped_no_structure += 1
+        source = canonical_source(str(rec[source_col]), material_id)
+        rows.append(MaterialSummaryRow(material_id=material_id, source=source))
+        seen_ids.add(material_id)
+    return rows
+
+
+def load_dft_database(db_path: Path) -> Dict[str, Dict[str, Any]]:
+    if not db_path.exists():
+        raise FileNotFoundError(f"DFT database not found: {db_path}")
+    with db_path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"DFT database must be dict format: {db_path}")
+    return data
+
+
+def _find_global_structure_path(material_id: str, structure_dir: Path) -> Path | None:
+    candidates = [
+        structure_dir / f"{material_id}_dft_relaxed.vasp",
+        structure_dir / f"{material_id}.vasp",
+    ]
+    for path in candidates:
+        if path.exists():
+            return path
+    return None
+
+
+def _parse_hubbards_from_potcar_symbols(potcar_symbols: Sequence[str], ldauu: Sequence[float]) -> Dict[str, float]:
+    symbols: List[str] = []
+    for raw in potcar_symbols:
+        m = re.search(r"([A-Z][a-z]?)", str(raw))
+        if m:
+            symbols.append(m.group(1))
+    if len(symbols) != len(ldauu):
+        return {}
+    hubbards: Dict[str, float] = {}
+    for sym, uval in zip(symbols, ldauu):
+        if float(uval) > 0.0:
+            hubbards[sym] = float(uval)
+    return hubbards
+
+
+def _run_params_from_db_record(record: Dict[str, Any]) -> Tuple[str, bool, Dict[str, float]]:
+    run_type = str(record.get("run_type", "GGA"))
+    is_hubbard = bool(record.get("is_hubbard", False))
+    hub_raw = record.get("hubbards", {})
+    hubbards: Dict[str, float] = {}
+    if isinstance(hub_raw, dict):
+        for key, val in hub_raw.items():
+            try:
+                hubbards[str(key)] = float(val)
+            except (TypeError, ValueError):
                 continue
-        
-        try:
-            structure = Structure.from_file(str(structure_path))
-            total_energy = energy_dict[material_id]
-            valid_entries.append((material_id, structure, total_energy))
-        except Exception as e:
-            print(f"Error reading structure for {material_id}: {e}")
-            skipped_no_structure += 1
-    
-    print(f"Found {len(valid_entries)} valid entries")
-    print(f"Skipped {skipped_no_energy} entries without energy data")
-    print(f"Skipped {skipped_no_structure} entries without structure files")
-    
-    return valid_entries
+    return run_type, is_hubbard, hubbards
 
 
-def group_by_chemical_system(entries: List[Tuple[str, Structure, float]]) -> Dict[str, List[Tuple[str, Structure, float]]]:
-    """Group entries by their chemical system."""
-    system_groups = defaultdict(list)
-    
-    for material_id, structure, energy in entries:
-        chem_sys = get_chemical_system(structure.composition.elements)
-        system_groups[chem_sys].append((material_id, structure, energy))
-    
-    return dict(system_groups)
+def _run_params_from_vasprun(vrun: Vasprun) -> Tuple[str, bool, Dict[str, float]]:
+    ldau = bool(vrun.incar.get("LDAU", False))
+    ldauu_raw = vrun.incar.get("LDAUU", [])
+    if isinstance(ldauu_raw, str):
+        ldauu = [float(x) for x in ldauu_raw.split()]
+    else:
+        ldauu = [float(x) for x in ldauu_raw] if isinstance(ldauu_raw, (list, tuple)) else []
+    has_u = ldau and any(u > 0.0 for u in ldauu)
+    run_type = "GGA+U" if has_u else "GGA"
+    hubbards = _parse_hubbards_from_potcar_symbols(getattr(vrun, "potcar_symbols", []), ldauu) if has_u else {}
+    return run_type, has_u, hubbards
 
 
-def build_phase_diagrams(system_groups: Dict[str, List[Tuple[str, Structure, float]]]) -> Dict[str, PhaseDiagram]:
-    """Build phase diagrams for each chemical system."""
-    phase_diagrams = {}
-    
-    # Create a comprehensive entry list including all relevant compositions
-    all_entries_by_composition = {}
-    
-    # First pass: collect all entries by composition
-    for chem_sys, entries in system_groups.items():
-        for material_id, structure, energy in entries:
-            comp_str = structure.composition.reduced_formula
-            if comp_str not in all_entries_by_composition:
-                all_entries_by_composition[comp_str] = []
-            all_entries_by_composition[comp_str].append((material_id, structure, energy))
-    
-    # Keep only the most stable entry for each composition
-    stable_entries = {}
-    for comp_str, entries in all_entries_by_composition.items():
-        most_stable = min(entries, key=lambda x: x[2])  # minimum energy
-        stable_entries[comp_str] = most_stable
-    
-    # Build phase diagrams for each system, including relevant terminal entries
-    for chem_sys, entries in system_groups.items():
-        if len(entries) < 1:
-            print(f"Skipping {chem_sys}: insufficient entries")
+def load_reference_records(
+    summary_rows: Sequence[MaterialSummaryRow],
+    dft_db: Dict[str, Dict[str, Any]],
+    structure_dir: Path,
+) -> Tuple[Dict[str, MaterialRecord], Dict[str, List[str]]]:
+    records: Dict[str, MaterialRecord] = {}
+    missing_energy: List[str] = []
+    missing_structure: List[str] = []
+
+    for row in summary_rows:
+        if row.source == "proposal":
             continue
-        
-        # Get the elements in this chemical system
-        elements_in_system = set()
-        for material_id, structure, energy in entries:
-            elements_in_system.update([elem.symbol for elem in structure.composition.elements])
-        
-        # Create ComputedEntry objects for this system
-        pd_entries = []
-        unique_compositions = set()
-        
-        # Add entries from this system
-        for material_id, structure, energy in entries:
-            comp_str = structure.composition.reduced_formula
-            if comp_str not in unique_compositions:
-                pd_entry = ComputedEntry(composition=structure.composition, energy=energy)
-                pd_entries.append(pd_entry)
-                unique_compositions.add(comp_str)
-        
-        # Add terminal entries (pure elements) if available
-        for comp_str, (material_id, structure, energy) in stable_entries.items():
-            # Check if this is a pure element that's part of this system
-            elem_symbols = [elem.symbol for elem in structure.composition.elements]
-            if (len(elem_symbols) == 1 and 
-                elem_symbols[0] in elements_in_system and 
-                comp_str not in unique_compositions):
-                pd_entry = ComputedEntry(composition=structure.composition, energy=energy)
-                pd_entries.append(pd_entry)
-                unique_compositions.add(comp_str)
-                print(f"  Added terminal entry {comp_str} to {chem_sys} system")
-        
-        # Build phase diagram
-        try:
-            phase_diagram = PhaseDiagram(pd_entries)
-            phase_diagrams[chem_sys] = phase_diagram
-            print(f"Built phase diagram for {chem_sys} with {len(pd_entries)} unique compositions")
-            print(f"  Compositions: {sorted([e.composition.reduced_formula for e in pd_entries])}")
-        except Exception as e:
-            print(f"Error building phase diagram for {chem_sys}: {e}")
-            print(f"  Available compositions: {[e.composition.reduced_formula for e in pd_entries]}")
-    
-    return phase_diagrams
+        material_id = row.material_id
+        if material_id in records:
+            continue
+
+        db_rec = dft_db.get(material_id)
+        if not db_rec or "total_Energy" not in db_rec:
+            missing_energy.append(material_id)
+            continue
+
+        struct_path = _find_global_structure_path(material_id, structure_dir)
+        if struct_path is None:
+            missing_structure.append(material_id)
+            continue
+
+        structure = Structure.from_file(str(struct_path))
+        total_energy = float(db_rec["total_Energy"])
+        run_type, is_hubbard, hubbards = _run_params_from_db_record(db_rec)
+
+        records[material_id] = MaterialRecord(
+            material_id=material_id,
+            source=row.source,
+            structure=structure,
+            total_energy=total_energy,
+            run_type=run_type,
+            is_hubbard=is_hubbard,
+            hubbards=hubbards,
+        )
+
+    return records, {"missing_energy": missing_energy, "missing_structure": missing_structure}
 
 
-def compute_e_above_hull(entries: List[Tuple[str, Structure, float]], 
-                        phase_diagrams: Dict[str, PhaseDiagram]) -> List[Dict]:
-    """Compute E_above_hull for target subset (non mp- and non agm IDs)."""
-    results = []
-    
-    for material_id, structure, energy in tqdm(entries, desc="Computing E_above_hull"):
-        # Filter for target subset: not starting with "mp-" or "agm"
-        if material_id.startswith("mp-") or material_id.startswith("agm"):
+def _find_latest_static_vasprun(material_id: str, workspace_dir: Path) -> Tuple[Path, Vasprun]:
+    base_dirs = [
+        workspace_dir / f"{material_id}_relaxation",
+        workspace_dir / f"{material_id}_relax_bs",
+    ]
+    static_candidates: List[Tuple[float, Path, Vasprun]] = []
+    for base in base_dirs:
+        if not base.exists():
             continue
-        
-        chem_sys = get_chemical_system(structure.composition.elements)
-        
-        if chem_sys not in phase_diagrams:
-            print(f"No phase diagram available for {chem_sys} (material: {material_id})")
+        for path in base.glob("*/vasprun.xml.gz"):
+            try:
+                vrun = Vasprun(
+                    str(path),
+                    parse_dos=False,
+                    parse_projected_eigen=False,
+                    parse_potcar_file=False,
+                )
+            except Exception:
+                continue
+            if is_static_incar(vrun.incar):
+                static_candidates.append((path.stat().st_mtime, path, vrun))
+
+    if not static_candidates:
+        raise FileNotFoundError(
+            f"Static vasprun.xml.gz not found for proposal {material_id} "
+            f"under {workspace_dir}/{material_id}_relaxation or {workspace_dir}/{material_id}_relax_bs"
+        )
+
+    static_candidates.sort(key=lambda item: item[0], reverse=True)
+    _, picked_path, picked_vrun = static_candidates[0]
+    return picked_path, picked_vrun
+
+
+def load_proposal_records(
+    summary_rows: Sequence[MaterialSummaryRow],
+    workspace_dir: Path,
+) -> Dict[str, MaterialRecord]:
+    records: Dict[str, MaterialRecord] = {}
+    for row in summary_rows:
+        if row.source != "proposal":
             continue
-        
-        # Create ComputedEntry for this structure
-        pd_entry = ComputedEntry(composition=structure.composition, energy=energy)
-        
-        # Get E_above_hull
-        try:
-            phase_diagram = phase_diagrams[chem_sys]
-            e_above_hull = phase_diagram.get_e_above_hull(pd_entry)
-            
-            result = {
-                'material_id': material_id,
-                'formula': structure.composition.reduced_formula,
-                'chem_sys': chem_sys,
-                'nsites': len(structure),
-                'total_energy_eV': energy,
-                'e_above_hull_eV_per_atom': e_above_hull
+        material_id = row.material_id
+        if material_id in records:
+            continue
+        vasprun_path, vrun = _find_latest_static_vasprun(material_id, workspace_dir)
+        run_type, is_hubbard, hubbards = _run_params_from_vasprun(vrun)
+        print(
+            f"[proposal] {material_id}: picked static {vasprun_path} "
+            f"(IBRION={vrun.incar.get('IBRION')}, NSW={vrun.incar.get('NSW')})"
+        )
+        records[material_id] = MaterialRecord(
+            material_id=material_id,
+            source="proposal",
+            structure=vrun.final_structure,
+            total_energy=float(vrun.final_energy),
+            run_type=run_type,
+            is_hubbard=is_hubbard,
+            hubbards=hubbards,
+        )
+    return records
+
+
+def select_reference_records_for_proposal(
+    proposal_record: MaterialRecord,
+    reference_records: Sequence[MaterialRecord],
+) -> List[MaterialRecord]:
+    proposal_elems = {el.symbol for el in proposal_record.structure.composition.elements}
+    selected = []
+    for rec in reference_records:
+        elems = {el.symbol for el in rec.structure.composition.elements}
+        if elems.issubset(proposal_elems):
+            selected.append(rec)
+    return selected
+
+
+def _to_computed_entry(record: MaterialRecord) -> ComputedStructureEntry:
+    return ComputedStructureEntry(
+        structure=record.structure,
+        energy=record.total_energy,
+        parameters={
+            "run_type": record.run_type,
+            "is_hubbard": record.is_hubbard,
+            "hubbards": record.hubbards,
+        },
+        entry_id=f"{record.material_id}__{record.source}",
+    )
+
+
+def compute_rows_for_proposal(
+    proposal_record: MaterialRecord,
+    reference_records: Sequence[MaterialRecord],
+) -> Tuple[List[Dict[str, Any]], PhaseDiagram]:
+    scoped_refs = select_reference_records_for_proposal(proposal_record, reference_records)
+    if not scoped_refs:
+        raise RuntimeError(f"No reference records selected for proposal {proposal_record.material_id}")
+
+    all_records = [*scoped_refs, proposal_record]
+    all_entries = [_to_computed_entry(rec) for rec in all_records]
+    record_by_entry_id = {entry.entry_id: rec for entry, rec in zip(all_entries, all_records)}
+
+    compat = MaterialsProject2020Compatibility(check_potcar_hash=False, check_potcar=False)
+    processed_entries = compat.process_entries(all_entries, clean=True)
+
+    expected_reference_entry_ids = {f"{rec.material_id}__{rec.source}" for rec in scoped_refs}
+    processed_entry_ids = {str(entry.entry_id) for entry in processed_entries}
+    dropped_reference_ids = sorted(expected_reference_entry_ids - processed_entry_ids)
+    if dropped_reference_ids:
+        dropped_sample = ", ".join(dropped_reference_ids[:10])
+        raise RuntimeError(
+            "Reference entries were filtered by MaterialsProject2020Compatibility. "
+            f"dropped={len(dropped_reference_ids)} sample=[{dropped_sample}]"
+        )
+
+    target_entry_id = f"{proposal_record.material_id}__proposal"
+    target_entry = next((entry for entry in processed_entries if entry.entry_id == target_entry_id), None)
+    if target_entry is None:
+        raise RuntimeError(
+            f"Proposal entry was filtered by MaterialsProject2020Compatibility: {proposal_record.material_id}"
+        )
+
+    phase_diagram = PhaseDiagram(processed_entries)
+    rows: List[Dict[str, Any]] = []
+    for entry in processed_entries:
+        rec = record_by_entry_id.get(entry.entry_id)
+        if rec is None:
+            continue
+        chem_sys = chemsys_by_atomic_number([el.symbol for el in entry.composition.elements])
+        rows.append(
+            {
+                "target_material_id": proposal_record.material_id,
+                "mp_id": rec.material_id,
+                "source": rec.source,
+                "chemsys": chem_sys,
+                "reduced_formula": reduced_formula(entry.composition),
+                "e_hull_eV_per_atom": float(phase_diagram.get_e_above_hull(entry)),
+                "total_energy_eV": float(entry.energy),
+                "is_proposal": rec.source == "proposal",
             }
-            results.append(result)
-            
-        except Exception as e:
-            print(f"Error computing E_above_hull for {material_id}: {e}")
-    
-    return results
+        )
+    return rows, phase_diagram
 
 
-def display_e_above_hull(all_entries, phasedgrm, chem_sys, valid_entries_with_ids):
-    """各エントリの E_above_hull を表示し、提案材料のみをデータベースに保存します。"""
-    data_list = {}
-    for entry in all_entries:
-        formula = entry.composition.reduced_formula
-        if formula not in data_list:
-            data_list[formula] =  {'epa': entry.energy_per_atom, 'entry': entry}
-        elif data_list[formula]['epa'] > entry.energy_per_atom:
-            data_list[formula] =  {'epa': entry.energy_per_atom, 'entry': entry}
-
-    # 辞書をソート
-    data_list = dict(sorted(data_list.items(), key=lambda item: item[1]['epa']))
-    
-    # 提案材料のマッピングを作成（material_id -> formula）
-    proposed_materials = {}
-    for material_id, structure, energy in valid_entries_with_ids:
-        # 提案材料のみ（mp- や agm で始まらない）
-        if not material_id.startswith("mp-") and not material_id.startswith("agm"):
-            formula = structure.composition.reduced_formula
-            if formula not in proposed_materials:
-                proposed_materials[formula] = []
-            proposed_materials[formula].append(material_id)
-    
-    # データベース用のリストを作成（提案材料のみ）
-    db_data = []
-    csv_data = []
-    
-    for key in data_list:
-        entry = data_list[key]['entry']
-        ehull = phasedgrm.get_e_above_hull(entry)
-        print(f"{key}: E_hull={ehull:.3f} eV")
-        
-        # CSV用の辞書（全て）
-        csv_record = {
-            'formula': key,
-            'chemical_system': chem_sys,
-            'energy_per_atom_eV': float(entry.energy_per_atom),
-            'e_above_hull_eV': float(ehull),
-            'total_energy_eV': float(entry.energy),
-            'nsites': int(len(entry.composition)),
-            'is_stable': bool(ehull < 1e-6)
-        }
-        csv_data.append(csv_record)
-        
-        # データベース用の辞書（提案材料のみ - 各material_idで個別レコード作成）
-        if key in proposed_materials:
-            for material_id in proposed_materials[key]:
-                db_record = {
-                    'formula': key,
-                    'chemical_system': chem_sys,
-                    'energy_per_atom_eV': float(entry.energy_per_atom),
-                    'e_above_hull_eV': float(ehull),
-                    'total_energy_eV': float(entry.energy),
-                    'nsites': int(len(entry.composition)),
-                    'is_stable': bool(ehull < 1e-6),
-                    'composition_dict': {k: float(v) for k, v in entry.composition.as_dict().items()},
-                    'material_id': material_id  # 個別のmaterial_id
-                }
-                db_data.append(db_record)
-                print(f"  → Added to database: {key} (proposed material: {material_id})")
-    
-    # CSVファイルに保存（全てのデータ）
-    csv_df = pd.DataFrame(csv_data)
-    csv_path = "./e_above_hull_analysis.csv"
-    csv_df.to_csv(csv_path, index=False)
-    print(f"\nSaved E_above_hull analysis to {csv_path}")
-    
-    # データベースに保存（提案材料のみ）
-    if db_data:
-        save_to_database(db_data)
-        print(f"Saved {len(db_data)} proposed materials to database")
-    else:
-        print("No proposed materials found for database storage")
-    
-    return db_data
+def sort_output_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return sorted(
+        rows,
+        key=lambda row: (
+            0 if bool(row.get("is_proposal")) else 1,
+            str(row.get("chemsys", "")),
+            str(row.get("reduced_formula", "")),
+            str(row.get("mp_id", "")),
+            str(row.get("target_material_id", "")),
+        ),
+    )
 
 
-def save_to_database(db_data: List[Dict]) -> None:
-    """JSONファイルデータベースにE_above_hull解析データを保存します。"""
-    db_path = Path("../convex_hull_database.json")
-    lock_path = Path("../convex_hull_database.json.lock")
-    
-    # 現在の日時
-    current_time = datetime.now().isoformat()
-    
-    # 新しいデータにタイムスタンプを追加
-    new_records = []
-    for record in db_data:
-        record_with_time = record.copy()
-        record_with_time['analysis_date'] = current_time
-        record_with_time['record_id'] = f"{record['material_id']}_{record['formula']}_{record['chemical_system']}_{current_time}"
-        new_records.append(record_with_time)
-    
-    # ファイルロックを使用して安全にデータベースを更新
-    try:
-        # ロックファイルを作成
-        with open(lock_path, 'w') as lock_file:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            
-            try:
-                # 既存のデータベースを読み込み
-                existing_data = []
-                if db_path.exists():
-                    try:
-                        with open(db_path, 'r', encoding='utf-8') as f:
-                            existing_data = json.load(f)
-                        if not isinstance(existing_data, list):
-                            existing_data = []
-                    except (json.JSONDecodeError, FileNotFoundError):
-                        existing_data = []
-                
-                # 重複を避けるため、同じmaterial_id+formula+chemical_systemの古いレコードを削除
-                filtered_data = []
-                new_keys = {(r['material_id'], r['formula'], r['chemical_system']) for r in new_records}
-                
-                for existing_record in existing_data:
-                    key = (existing_record.get('material_id'), existing_record.get('formula'), existing_record.get('chemical_system'))
-                    if key not in new_keys:
-                        filtered_data.append(existing_record)
-                
-                # 新しいデータを追加
-                combined_data = filtered_data + new_records
-                
-                # 一時ファイルに書き込み、その後原子的に移動
-                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', 
-                                               dir=db_path.parent, delete=False) as temp_file:
-                    json.dump(combined_data, temp_file, indent=2, ensure_ascii=False)
-                    temp_file.flush()
-                    os.fsync(temp_file.fileno())
-                    temp_path = temp_file.name
-                
-                # 原子的にファイルを移動
-                os.replace(temp_path, db_path)
-                
-                print(f"Saved {len(new_records)} records to JSON database: {db_path}")
-                print(f"Database location: {db_path.absolute()}")
-                print(f"Total records in database: {len(combined_data)}")
-                
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-    
-    except Exception as e:
-        print(f"Error saving to database: {e}")
-        # クリーンアップ：一時ファイルが残っていれば削除
-        if 'temp_path' in locals() and os.path.exists(temp_path):
-            try:
-                os.unlink(temp_path)
-            except:
-                pass
-    finally:
-        # ロックファイルを削除
-        if lock_path.exists():
-            try:
-                lock_path.unlink()
-            except:
-                pass
-
-
-def generate_convex_hull_diagrams(phase_diagrams: Dict[str, PhaseDiagram], 
-                                 valid_entries: List[Tuple[str, Structure, float]],
-                                 output_dir: str = "./poscars/") -> None:
-    """Generate convex hull diagram for the largest chemical system only."""
-    output_path = Path(output_dir)
-    output_path.mkdir(exist_ok=True)
-    
-    if not phase_diagrams:
-        print("No phase diagrams available")
+def save_phase_diagram(phase_diagram: PhaseDiagram, chem_sys: str, output_png: Path) -> None:
+    if len(chem_sys.split("-")) >= 4:
+        print(f"Skip phase diagram plot for {chem_sys} (>=4 elements)")
         return
-    
-    # Find the largest chemical system (most elements)
-    largest_system = max(phase_diagrams.keys(), key=lambda x: len(x.split('-')))
-    largest_num_elements = len(largest_system.split('-'))
-    
-    print(f"Largest chemical system: {largest_system} ({largest_num_elements} elements)")
-    
-    # Only generate diagram for the largest system if it has < 4 elements
-    if largest_num_elements < 4:
-        phase_diagram = phase_diagrams[largest_system]
-        
-        # Display E_above_hull for all entries in the largest system
-        print(f"\n=== E_above_hull Analysis for {largest_system} System ===")
-        display_e_above_hull(phase_diagram.all_entries, phase_diagram, largest_system, valid_entries)
-        
-        try:
-            print(f"\nGenerating convex hull diagram for {largest_system} system...")
-            
-            # Create PDPlotter with matplotlib backend
-            plotter = PDPlotter(phase_diagram, show_unstable=0.1, backend="matplotlib")
-            
-            # Get the plot
-            fig = plotter.get_plot()
-            
-            # Set title and improve formatting
-            plt.title(f"Convex Hull - {largest_system} System", fontsize=14, fontweight='bold')
-            plt.tight_layout()
-            
-            # Save the plot to current directory
-            output_file = Path("./phase_diagram.png")
-            plt.savefig(output_file, dpi=300, bbox_inches='tight')
-            plt.close()
-            
-            print(f"  Saved diagram to {output_file}")
-            
-            # Also save a version with more details if it's a binary system
-            if largest_num_elements == 2:
-                plt.figure(figsize=(10, 6))
-                plotter = PDPlotter(phase_diagram, show_unstable=True, backend="matplotlib")
-                fig = plotter.get_plot()
-                plt.title(f"Convex Hull - {largest_system} System (Detailed)", fontsize=14, fontweight='bold')
-                plt.tight_layout()
-                
-                detailed_output_file = Path("./phase_diagram_detailed.png")
-                plt.savefig(detailed_output_file, dpi=300, bbox_inches='tight')
-                plt.close()
-                
-                print(f"  Saved detailed diagram to {detailed_output_file}")
-            
-        except Exception as e:
-            print(f"Error generating diagram for {largest_system}: {e}")
-    else:
-        print(f"Skipping diagram for {largest_system} (>= 4 elements)")
+    plotter = PDPlotter(phase_diagram, show_unstable=0.1, backend="matplotlib")
+    _ = plotter.get_plot()
+    plt.title(f"Convex Hull - {chem_sys}")
+    plt.tight_layout()
+    plt.savefig(output_png, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"Saved convex hull diagram: {output_png}")
 
 
-def main():
-    # Configuration
-    csv_path = "./poscars/material_summary.csv"
-    json_path = "/home/afujii/coding/atomate_dft/data/DFT_result.json"
-    structure_dir = "/home/afujii/coding/atomate_dft/data/DFT_relaxed"
-    output_path = "./poscars/e_above_hull_results.csv"
-    
-    print("=== Phase Diagram and Convex Hull Analysis ===")
-    
-    # Step 1: Load material IDs
-    print("\n1. Loading material IDs...")
-    material_ids = load_material_ids(csv_path)
-    print(f"Loaded {len(material_ids)} material IDs")
-    
-    # Step 2: Load DFT database
-    print("\n2. Loading DFT database...")
-    energy_dict = load_dft_database(json_path)
-    print(f"Loaded energy data for {len(energy_dict)} materials")
-    
-    # Step 3: Match structures and energies
-    print("\n3. Matching structures and energies...")
-    valid_entries = match_structures_and_energies(material_ids, energy_dict, structure_dir)
-    
-    # Step 4: Group by chemical system and build phase diagrams
-    print("\n4. Grouping by chemical system and building phase diagrams...")
-    system_groups = group_by_chemical_system(valid_entries)
-    print(f"Found {len(system_groups)} unique chemical systems:")
-    for chem_sys, entries in system_groups.items():
-        print(f"  {chem_sys}: {len(entries)} entries")
-    
-    phase_diagrams = build_phase_diagrams(system_groups)
-    
-    # Step 5: Compute E_above_hull for target subset
-    print("\n5. Computing E_above_hull for target subset...")
-    results = compute_e_above_hull(valid_entries, phase_diagrams)
-    print(f"Computed E_above_hull for {len(results)} target materials")
-    
-    # Step 6: Write results to CSV
-    print("\n6. Writing results to CSV...")
-    if results:
-        df_results = pd.DataFrame(results)
-        df_results = df_results.sort_values('e_above_hull_eV_per_atom')
-        df_results.to_csv(output_path, index=False)
-        print(f"Results written to {output_path}")
-        
-        # Display summary statistics
-        print(f"\n=== Summary Statistics ===")
-        print(f"Total target materials evaluated: {len(results)}")
-        print(f"Minimum E_above_hull: {df_results['e_above_hull_eV_per_atom'].min():.6f} eV/atom")
-        print(f"Maximum E_above_hull: {df_results['e_above_hull_eV_per_atom'].max():.6f} eV/atom")
-        print(f"Mean E_above_hull: {df_results['e_above_hull_eV_per_atom'].mean():.6f} eV/atom")
-        
-        # Show most stable compounds
-        print(f"\n=== Most Stable Target Compounds (Top 10) ===")
-        print(df_results[['material_id', 'formula', 'chem_sys', 'e_above_hull_eV_per_atom']].head(10).to_string(index=False))
-    else:
-        print("No results to write.")
-    
-    # Step 7: Generate convex hull diagrams for systems with < 4 elements
-    print("\n7. Generating convex hull diagrams...")
-    generate_convex_hull_diagrams(phase_diagrams, valid_entries, "./poscars/")
-    
-    print("\n=== Analysis Complete ===")
+def main() -> None:
+    print("=== Convex Hull Analysis (DFT refs + static proposal) ===")
+
+    summary_rows = load_material_summary(MATERIAL_SUMMARY_CSV)
+    if not summary_rows:
+        raise RuntimeError(f"No rows found in {MATERIAL_SUMMARY_CSV}")
+    proposal_ids = [row.material_id for row in summary_rows if row.source == "proposal"]
+    if not proposal_ids:
+        raise RuntimeError("No proposal rows found in material_summary.csv")
+    print(f"Loaded material_summary rows: {len(summary_rows)} (proposals={len(proposal_ids)})")
+
+    dft_db = load_dft_database(DFT_DB_PATH)
+    reference_map, missing = load_reference_records(summary_rows, dft_db, DFT_RELAXED_DIR)
+    reference_records = list(reference_map.values())
+    print(f"Loaded reference records: {len(reference_records)}")
+    print(
+        f"Skipped references: missing_energy={len(missing['missing_energy'])}, "
+        f"missing_structure={len(missing['missing_structure'])}"
+    )
+    if missing["missing_energy"]:
+        print("  missing_energy sample:", ", ".join(missing["missing_energy"][:5]))
+    if missing["missing_structure"]:
+        print("  missing_structure sample:", ", ".join(missing["missing_structure"][:5]))
+    if not reference_records:
+        raise RuntimeError("No reference records available for convex hull calculation")
+
+    proposal_map = load_proposal_records(summary_rows, Path.cwd())
+    if not proposal_map:
+        raise RuntimeError("No proposal static vasprun could be loaded")
+
+    all_rows: List[Dict[str, Any]] = []
+    proposal_only_rows: List[Dict[str, Any]] = []
+    first_phase_diagram: PhaseDiagram | None = None
+    first_chem_sys: str | None = None
+
+    for proposal_id in proposal_ids:
+        proposal_record = proposal_map.get(proposal_id)
+        if proposal_record is None:
+            raise RuntimeError(f"Proposal record missing after load: {proposal_id}")
+        rows, phase_diagram = compute_rows_for_proposal(proposal_record, reference_records)
+        all_rows.extend(rows)
+        only_target = [row for row in rows if row["source"] == "proposal" and row["mp_id"] == proposal_id]
+        if not only_target:
+            raise RuntimeError(f"E_hull not computed for proposal: {proposal_id}")
+        proposal_only_rows.extend(only_target)
+        if first_phase_diagram is None:
+            first_phase_diagram = phase_diagram
+            first_chem_sys = only_target[0]["chemsys"]
+        print(
+            f"[result] {proposal_id}: e_hull={only_target[0]['e_hull_eV_per_atom']:.6f} eV/atom, "
+            f"refs_used={len(rows)-1}"
+        )
+
+    sorted_rows = sort_output_rows(all_rows)
+    df_all = pd.DataFrame(sorted_rows)
+    if df_all.empty:
+        raise RuntimeError("No convex hull rows generated")
+    df_all = df_all[
+        [
+            "target_material_id",
+            "mp_id",
+            "source",
+            "chemsys",
+            "reduced_formula",
+            "e_hull_eV_per_atom",
+            "total_energy_eV",
+        ]
+    ]
+    df_all.to_csv(OUTPUT_ALL_CSV, index=False)
+    print(f"Saved all convex hull rows: {OUTPUT_ALL_CSV} ({len(df_all)} rows)")
+
+    df_prop = pd.DataFrame(sort_output_rows(proposal_only_rows))
+    df_prop = df_prop[
+        [
+            "target_material_id",
+            "mp_id",
+            "chemsys",
+            "reduced_formula",
+            "e_hull_eV_per_atom",
+            "total_energy_eV",
+        ]
+    ]
+    OUTPUT_PROPOSAL_CSV.parent.mkdir(parents=True, exist_ok=True)
+    df_prop.to_csv(OUTPUT_PROPOSAL_CSV, index=False)
+    print(f"Saved proposal-only convex hull rows: {OUTPUT_PROPOSAL_CSV} ({len(df_prop)} rows)")
+
+    if first_phase_diagram is not None and first_chem_sys is not None:
+        save_phase_diagram(first_phase_diagram, first_chem_sys, OUTPUT_PHASE_DIAGRAM)
+
+    print("=== Analysis Complete ===")
 
 
 if __name__ == "__main__":

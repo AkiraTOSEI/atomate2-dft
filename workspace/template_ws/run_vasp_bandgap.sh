@@ -23,6 +23,7 @@ ip a | grep inet
 
 source ~/.bashrc
 conda activate atomate2
+echo "Conda environment activated: $(which python)"
 
 
 # --- CAL_MODE 確認 ---
@@ -43,10 +44,8 @@ fi
 # === 実行分岐 ===
 if [ "$CAL_MODE" = "relax" ]; then
   python relax_bandgap.py "$MP_ID"
-elif [ "$CAL_MODE" = "static" ]; then
-  raise "❌ static mode is not supported in this script. Use relax_static mode instead."
 else
   echo "❌ Unknown CAL_MODE: $CAL_MODE"
-  echo "✅ Supported modes: relax, relax_static"
+  echo "✅ Supported modes: relax"
   exit 1
 fi

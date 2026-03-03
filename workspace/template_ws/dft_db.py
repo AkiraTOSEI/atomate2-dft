@@ -1,4 +1,5 @@
-import json, os, tempfile, fcntl
+import json, os, tempfile, fcntl, shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 from pymatgen.io.vasp.outputs import Vasprun
@@ -10,6 +11,7 @@ from pymatgen.core import Structure
 
 
 DB_DEFAULT = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
+CORRUPT_BACKUP_KEEP = 3
 
 
 class _InterProcessFileLock:
@@ -35,6 +37,30 @@ def _atomic_write_json(path: Path, data: Dict[str, Any]) -> None:
         tmp_name = tf.name
     os.replace(tmp_name, path)  # atomic on POSIX
 
+
+def _backup_corrupt_db(path: Path, keep: int = CORRUPT_BACKUP_KEEP) -> Optional[Path]:
+    """Backup a potentially corrupted DB file and prune old backups."""
+    if not path.exists():
+        return None
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = path.with_name(f"{path.name}.corrupt.{timestamp}")
+    shutil.copy2(path, backup_path)
+
+    backups = sorted(
+        path.parent.glob(f"{path.name}.corrupt.*"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for old in backups[keep:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+    return backup_path
+
+
 def _load_db(path: Path) -> Dict[str, Any]:
     if not path.exists():
         return {}
@@ -47,10 +73,19 @@ def _load_db(path: Path) -> Dict[str, Any]:
         # もし配列で保存されていた場合は互換対応
         if isinstance(data, list):
             return {rec["material_id"]: rec for rec in data if "material_id" in rec}
-    except Exception:
-        # 壊れていた場合に備え、読み取り失敗でも空扱い（必要ならバックアップ運用を）
-        pass
-    return {}
+        raise ValueError(f"Unsupported DB format type: {type(data).__name__}")
+    except Exception as exc:
+        backup_path = None
+        try:
+            backup_path = _backup_corrupt_db(path)
+        except Exception:
+            backup_path = None
+
+        backup_note = f" Backup saved to: {backup_path}" if backup_path else ""
+        raise RuntimeError(
+            f"Failed to load DB: {path}.{backup_note} "
+            f"Original error: {type(exc).__name__}: {exc}"
+        ) from exc
 
 def _update_db(path: Path, record: Dict[str, Any]) -> None:
     lock = _InterProcessFileLock(path.with_suffix(path.suffix + ".lock"))
@@ -69,7 +104,10 @@ def _latest_vasprun_in_relax(mp_id: str, relax_root: Optional[Path] = None) -> P
     base = (relax_root or Path.cwd()) / f"{mp_id}_relaxation"
     cands = list(base.glob("*/vasprun.xml.gz"))
     if not cands:
-        raise FileNotFoundError(f"vasprun not found under {base}/*/")
+        base = (relax_root or Path.cwd()) / f"{mp_id}_relax_bs"
+        cands = list(base.glob("*/vasprun.xml.gz"))
+        if not cands:
+            raise FileNotFoundError(f"vasprun not found under {base}/*/")
 
     # static（IBRION=-1 または NSW=0）のみを対象
     static_cands = []

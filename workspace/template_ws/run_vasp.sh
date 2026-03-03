@@ -47,6 +47,6 @@ elif [ "$CAL_MODE" = "static" ]; then
   python static.py "$MP_ID"
 else
   echo "❌ Unknown CAL_MODE: $CAL_MODE"
-  echo "✅ Supported modes: relax, relax_static"
+  echo "✅ Supported modes: relax, static"
   exit 1
 fi
