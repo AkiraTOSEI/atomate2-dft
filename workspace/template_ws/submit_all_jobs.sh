@@ -73,5 +73,4 @@ echo "$new_jobs"
 echo "$new_jobs" > new_jobs.txt
 
 # ジョブの完了を待ち、convex hullを計算する
-nohup ./check_jobs_completion_and_convex_hull_result.sh > check_jobs.log 2>&1 &
-disown
+nohup ./check_jobs_completion_and_convex_hull_result.sh > check_jobs.log 2>&1 < /dev/null &
