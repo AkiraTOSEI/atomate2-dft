@@ -1,0 +1,16 @@
+name: atomate2
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.9
+  - atomate2=0.0.12
+  - pymatgen=2024.8.9
+  - jobflow=0.1.19
+  - custodian=2024.10.16
+  - emmet-core=0.84.2
+  - mp-api=0.43.0
+  - numpy=1.26.4
+  - pandas=2.3.0
+  - scipy=1.13.1
+  - matplotlib=3.9.4

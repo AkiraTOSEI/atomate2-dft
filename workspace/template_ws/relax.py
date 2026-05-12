@@ -26,6 +26,7 @@ import argparse
 import logging
 import warnings
 from pathlib import Path
+from typing import Optional
 
 # ============================================================================
 # 2) サードパーティ import
@@ -61,8 +62,13 @@ logging.getLogger("jobflow.managers.local").setLevel(logging.ERROR)
 # ============================================================================
 # 5) 定数（絶対パスは定数化 / PEP8: UPPER_SNAKE_CASE）
 # ============================================================================
-DB_PATH = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
-RELAXED_POSCAR_DIR = Path("/home/afujii/coding/atomate_dft/data/DFT_relaxed")
+def env_path(name: str) -> Optional[Path]:
+    value = os.getenv(name)
+    return Path(value).expanduser() if value else None
+
+
+DB_PATH = env_path("SMOACS_DFT_DB_PATH")
+RELAXED_POSCAR_DIR = env_path("SMOACS_DFT_RELAXED_DIR")
 POSCAR_INPUT_DIR = Path("poscars")  # 入力 POSCAR 置き場（相対）
 
 
@@ -91,6 +97,8 @@ def load_structure_from_poscar(mp_id: str) -> Structure:
 
 def should_skip(mp_id: str) -> bool:
     """DBに mp_id があればスキップ。FORCE_RERUN=1 で強制実行。"""
+    if DB_PATH is None:
+        return False
     return record_exists(mp_id, DB_PATH) and os.getenv("FORCE_RERUN", "0") != "1"
 
 
@@ -138,6 +146,8 @@ def main() -> int:
     # e) static の vasprun から DB 記録 & 緩和構造保存
     # 提案材料は、保存しない。
     if mp_id.startswith("mp-") or mp_id.startswith("agm") :
+        if DB_PATH is None:
+            raise RuntimeError("SMOACS_DFT_DB_PATH is not set. Configure it in config.sh.")
         record_static_energy_to_db(
             mp_id,
             db_path=DB_PATH,

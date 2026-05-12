@@ -2,9 +2,19 @@
 
 # Script to set up workspaces for each subdirectory in ./proposed_poscars
 
-# Check if proposed_poscars directory exists
-if [ ! -d "./proposed_poscars" ]; then
-    echo "Error: ./proposed_poscars directory not found!"
+if [ -f "./config.sh" ]; then
+    . ./config.sh
+fi
+
+# Check if proposed_poscars_bandgap directory exists
+if [ ! -d "./proposed_poscars_bandgap" ]; then
+    echo "Error: ./proposed_poscars_bandgap directory not found!"
+    exit 1
+fi
+
+# Ensure at least one subdirectory exists
+if ! compgen -G "./proposed_poscars_bandgap/*/" > /dev/null; then
+    echo "Error: no subdirectories found in ./proposed_poscars_bandgap"
     exit 1
 fi
 
@@ -38,9 +48,12 @@ for subdir in ./proposed_poscars_bandgap/*/; do
     rsync -a --delete  "${subdir}"/ "${stage}/poscars"/
     echo "  Copied files from ${subdir} to ${stage}/poscars/"
     
-    # 4. Copy .sh and .py files from template_ws to workspace
-    rsync -a  ./template_ws/ "$stage"/
-    chmod +x "$stage"/*.sh 2>/dev/null || true
+	    # 4. Copy .sh and .py files from template_ws to workspace
+	    rsync -a  ./template_ws/ "$stage"/
+	    if [ -f "./config.sh" ]; then
+	        cp ./config.sh "$stage/config.sh"
+	    fi
+	    chmod +x "$stage"/*.sh 2>/dev/null || true
     echo "  Staged template files into $stage/"
     #cp ./template_ws/*.sh "${workspace_dir}/" 2>/dev/null
     #cp ./template_ws/*.py "${workspace_dir}/" 2>/dev/null
@@ -55,7 +68,11 @@ for subdir in ./proposed_poscars_bandgap/*/; do
     if mv -T "$stage" "$workspace_dir" 2>/dev/null; then
       :
     else
-      rm -rf "$workspace_dir"
+      if [ -e "$workspace_dir" ]; then
+        echo "Error: $workspace_dir already exists; refusing to delete it automatically."
+        echo "Staged workspace remains at: $stage"
+        exit 1
+      fi
       mv "$stage" "$workspace_dir"
     fi
     echo "  Activated workspace: $workspace_dir"

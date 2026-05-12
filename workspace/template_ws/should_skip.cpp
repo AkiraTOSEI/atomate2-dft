@@ -6,9 +6,17 @@
 
 // complie: g++ -std=c++11 -O2 -Wall -Wextra -o should_skip should_skip.cpp
 
-static const std::string DB_PATH = "/home/afujii/coding/atomate_dft/data/DFT_result.json";
+std::string dbPath() {
+    const char* value = std::getenv("SMOACS_DFT_DB_PATH");
+    return value ? std::string(value) : std::string();
+}
 
 bool recordExists(const std::string& mp_id) {
+    const std::string DB_PATH = dbPath();
+    if (DB_PATH.empty()) {
+        return false;
+    }
+
     std::ifstream file(DB_PATH);
     if (!file.is_open()) {
         return false;
@@ -54,6 +62,12 @@ int main(int argc, char* argv[]) {
     
     std::string mp_id = argv[1];
     std::cout << "Processing Materials Project ID: " << mp_id << std::endl;
+    const std::string DB_PATH = dbPath();
+    if (DB_PATH.empty()) {
+        std::cout << "SMOACS_DFT_DB_PATH is not set; skip check is disabled." << std::endl;
+        std::cout << "[RUN] " << mp_id << " のDFT計算を開始します。" << std::endl;
+        return 0;
+    }
     
     if (shouldSkip(mp_id)) {
         std::cout << "[SKIP] " << mp_id << " は既に " << DB_PATH 
@@ -65,4 +79,3 @@ int main(int argc, char* argv[]) {
     std::cout << "[RUN] " << mp_id << " のDFT計算を開始します。" << std::endl;
     return 0;
 }
-

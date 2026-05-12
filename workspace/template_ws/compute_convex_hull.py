@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
@@ -17,8 +17,15 @@ from pymatgen.entries.computed_entries import ComputedStructureEntry
 from pymatgen.io.vasp.outputs import Vasprun
 
 
-DFT_DB_PATH = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
-DFT_RELAXED_DIR = Path("/home/afujii/coding/atomate_dft/data/DFT_relaxed")
+def required_env_path(name: str) -> Path:
+    value = os.getenv(name)
+    if not value:
+        raise RuntimeError(f"{name} is not set. Configure it in config.sh.")
+    return Path(value).expanduser()
+
+
+DFT_DB_PATH = required_env_path("SMOACS_DFT_DB_PATH")
+DFT_RELAXED_DIR = required_env_path("SMOACS_DFT_RELAXED_DIR")
 MATERIAL_SUMMARY_CSV = Path("./poscars/material_summary.csv")
 OUTPUT_ALL_CSV = Path("./e_above_hull_analysis.csv")
 OUTPUT_PROPOSAL_CSV = Path("./poscars/e_above_hull_results.csv")
@@ -132,11 +139,14 @@ def _find_global_structure_path(material_id: str, structure_dir: Path) -> Path |
 def _parse_hubbards_from_potcar_symbols(potcar_symbols: Sequence[str], ldauu: Sequence[float]) -> Dict[str, float]:
     symbols: List[str] = []
     for raw in potcar_symbols:
-        m = re.search(r"([A-Z][a-z]?)", str(raw))
-        if m:
-            symbols.append(m.group(1))
+        parts = str(raw).split()
+        if len(parts) < 2:
+            raise ValueError(f"Cannot parse POTCAR symbol: {raw!r}")
+        symbols.append(parts[1].split("_", 1)[0])
     if len(symbols) != len(ldauu):
-        return {}
+        raise ValueError(
+            f"POTCAR symbols and LDAUU length mismatch: symbols={symbols}, LDAUU={ldauu}"
+        )
     hubbards: Dict[str, float] = {}
     for sym, uval in zip(symbols, ldauu):
         if float(uval) > 0.0:

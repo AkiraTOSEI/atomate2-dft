@@ -10,7 +10,18 @@ from pymatgen.io.vasp.inputs import VaspInput, Incar, Potcar
 from pymatgen.core import Structure
 
 
-DB_DEFAULT = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
+def _env_path(name: str) -> Optional[Path]:
+    value = os.getenv(name)
+    return Path(value).expanduser() if value else None
+
+
+def _require_path(path: Optional[Path], env_name: str) -> Path:
+    if path is None:
+        raise RuntimeError(f"{env_name} is not set. Configure it in config.sh.")
+    return Path(path).expanduser()
+
+
+DB_DEFAULT = _env_path("SMOACS_DFT_DB_PATH")
 CORRUPT_BACKUP_KEEP = 3
 
 
@@ -198,38 +209,19 @@ def extract_params_from_vasp_input(vasp_input: VaspInput) -> Dict[str, Any]:
         "hubbards": hubbards,
     }
 
-import glob
-
 def record_static_energy_to_db(
     mp_id: str,
-    db_path: Path = DB_DEFAULT,
+    db_path: Optional[Path] = DB_DEFAULT,
     relax_root: Optional[Path] = None,
     save_poscar_dir: Optional[Path] = None,   # ← 追加
 ) -> Dict[str, Any]:
+    db_path = _require_path(db_path, "SMOACS_DFT_DB_PATH")
     
     flow_maker = MPGGADoubleRelaxStaticMaker()
     static_maker = flow_maker.static_maker
     gen = static_maker.input_set_generator  # VaspInputGenerator
-    
-    try:
-        vasprun_path = _latest_vasprun_in_relax(mp_id, relax_root=relax_root)
-        
-    except FileNotFoundError:
-        # 計算結果が見つからない、つまり計算が収束しなかった等で失敗した場合は、ダミー値を登録する
-        poscar_path = glob.glob(str(Path(relax_root)/f"{mp_id}_relaxation/*/POSCAR"))[-1]
-        structure = Structure.from_file(poscar_path)
-        vasp_input = gen.get_input_set(structure)
-        run_parmas = extract_params_from_vasp_input(vasp_input)
-        dummy_rec = {
-            "material_id": mp_id,
-            "formula": structure.reduced_formula,
-            "total_Energy": 999.9,
-            "run_type": run_parmas["run_type"],
-            "is_hubbard": run_parmas["is_hubbard"],
-            "hubbards": run_parmas["hubbards"],
-        }
-        _update_db(Path(db_path), dummy_rec)
-        raise RuntimeError(f"vasprun not found for {mp_id}, recorded dummy values.")
+
+    vasprun_path = _latest_vasprun_in_relax(mp_id, relax_root=relax_root)
     
     v = Vasprun(str(vasprun_path), parse_dos=False, parse_projected_eigen=False, parse_potcar_file=False)
 
@@ -264,13 +256,15 @@ def record_static_energy_to_db(
     _update_db(Path(db_path), rec)
     return rec
 
-def record_exists(mp_id: str, db_path: Path = DB_DEFAULT) -> bool:
+def record_exists(mp_id: str, db_path: Optional[Path] = DB_DEFAULT) -> bool:
     """material_id=mp_id のレコードがDBにあるかを返す。"""
+    db_path = _require_path(db_path, "SMOACS_DFT_DB_PATH")
     db = _load_db(Path(db_path))
     return mp_id in db
 
-def get_record(mp_id: str, db_path: Path = DB_DEFAULT) -> Optional[Dict[str, Any]]:
+def get_record(mp_id: str, db_path: Optional[Path] = DB_DEFAULT) -> Optional[Dict[str, Any]]:
     """存在すればレコード(dict)を返す。無ければ None。"""
+    db_path = _require_path(db_path, "SMOACS_DFT_DB_PATH")
     db = _load_db(Path(db_path))
     return db.get(mp_id)
 
@@ -278,8 +272,12 @@ if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser()
     p.add_argument("mp_id", help="e.g., mp-1018134_relaxed")
-    p.add_argument("--db", default=str(DB_DEFAULT))
+    p.add_argument("--db", default=str(DB_DEFAULT) if DB_DEFAULT is not None else None)
     p.add_argument("--root", default=None, help="root dir that contains {mp_id}_relaxation")
     args = p.parse_args()
-    rec = record_static_energy_to_db(args.mp_id, Path(args.db), Path(args.root) if args.root else None)
+    rec = record_static_energy_to_db(
+        args.mp_id,
+        Path(args.db) if args.db else None,
+        Path(args.root) if args.root else None,
+    )
     print(json.dumps(rec, ensure_ascii=False, indent=2))

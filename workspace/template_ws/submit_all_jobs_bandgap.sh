@@ -47,10 +47,14 @@
 workspace_dir="$(pwd -P)"          # ← $(...) が必須。-Pで物理パス
 echo "  Activated workspace: $workspace_dir"
 CSV_FILE="$workspace_dir/poscars/material_summary.csv"
+if [ -f "./config.sh" ]; then
+  . ./config.sh
+fi
+JOB_USER="${USER:?USER is not set}"
 
 # 今流れているジョブの確認
 echo "Getting initial job IDs..."
-qstat -u afujii | grep "afujii" | awk '{print $1}' | cut -d'.' -f1 > initial_jobs.txt
+qstat -u "$JOB_USER" | grep "$JOB_USER" | awk '{print $1}' | cut -d'.' -f1 > initial_jobs.txt
 echo "Initial job IDs saved to initial_jobs.txt:"
 cat initial_jobs.txt
 
@@ -64,7 +68,7 @@ tail -n +2 "$CSV_FILE" | cut -d, -f3 | grep -v '^$' | while read -r mp_id; do
 done
 
 # 流したジョブの確認をする
-qstat -u afujii | grep "afujii" | awk '{print $1}' | cut -d'.' -f1 > current_jobs.txt
+qstat -u "$JOB_USER" | grep "$JOB_USER" | awk '{print $1}' | cut -d'.' -f1 > current_jobs.txt
 ### Find newly submitted jobs
 new_jobs=$(comm -23 <(sort current_jobs.txt) <(sort initial_jobs.txt))
 echo "Newly submitted job IDs:"
@@ -72,6 +76,13 @@ echo "$new_jobs"
 ### Save new job IDs to file
 echo "$new_jobs" > new_jobs.txt
 
-# ジョブの完了を待ち、convex hullを計算する
-nohup ./check_jobs_completion_and_bandgap.sh > check_jobs.log 2>&1 &
-disown
+# ジョブ完了後の後処理も PBS に任せる。
+# nohup/disown だとログアウトや非対話実行環境で監視プロセスが落ちることがある。
+dependency_ids="$(grep -v '^[[:space:]]*$' new_jobs.txt | paste -sd: -)"
+if [ -n "$dependency_ids" ]; then
+  echo "Submitting post-processing job after: $dependency_ids"
+  qsub -W depend=afterany:"$dependency_ids" -N post_bandgap -j oe -o check_jobs.log ./check_jobs_completion_and_bandgap.sh
+else
+  echo "No new jobs submitted; running post-processing now."
+  ./check_jobs_completion_and_bandgap.sh > check_jobs.log 2>&1
+fi

@@ -1,10 +1,23 @@
 #!/bin/bash
 
+if [ -n "${PBS_O_WORKDIR:-}" ]; then
+    cd "$PBS_O_WORKDIR" || exit 1
+fi
+
+if [ -n "${PBS_O_PATH:-}" ]; then
+    export PATH="$PBS_O_PATH:$PATH"
+fi
+if [ -f "./config.sh" ]; then
+    . ./config.sh
+fi
 
 echo "Monitoring job completion..."
+JOB_USER="${USER:-${PBS_O_LOGNAME:?USER or PBS_O_LOGNAME is not set}}"
 while true; do
     # Get currently running jobs
-    qstat -u afujii | grep "afujii" | awk '{print $1}' | cut -d'.' -f1 > running_jobs.txt
+    (qstat -u "$JOB_USER" 2>/dev/null || true) \
+        | awk -v user="$JOB_USER" 'NR > 5 && $2 == user {print $1}' \
+        | cut -d'.' -f1 > running_jobs.txt
     
     # Check if any new jobs are still running
     still_running=$(comm -12 <(sort new_jobs.txt) <(sort running_jobs.txt))
@@ -18,14 +31,6 @@ while true; do
     fi
 done
 
-# Clean up temporary files
-rm -f initial_jobs.txt current_jobs.txt new_jobs.txt running_jobs.txt
-
-# Convex hullの計算と結果のコピーを行う
-source activate atomate2
-python calculate_bandgap.py
-
-# 計算ディレクトリの削除
-#rm -rf mp-*_relaxation agm*_relaxation
-#rm -rf __pycache__ logs/mp-* logs/agm*
-tail -n 50 check_jobs.log > check_jobs.log
+# Band gapの計算を行う
+ATOMATE2_PYTHON="${ATOMATE2_PYTHON:-python}"
+"$ATOMATE2_PYTHON" calculate_bandgap.py

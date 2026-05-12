@@ -1,0 +1,10 @@
+name: atomate2-latest
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13
+  - atomate2=0.1.3
+  - pymatgen=2026.5.4
+  - pandas
+  - matplotlib

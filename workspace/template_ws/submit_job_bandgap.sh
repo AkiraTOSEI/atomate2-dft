@@ -39,6 +39,9 @@ fi
 
 MP_ID="$1"
 CAL_MODE="${2:-relax}"  # default: relax
+if [ -f "./config.sh" ]; then
+  . ./config.sh
+fi
 
 # job script name
 JOB_SCRIPT="run_vasp_bandgap.sh"

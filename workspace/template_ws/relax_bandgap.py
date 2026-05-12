@@ -26,15 +26,16 @@ import argparse
 import logging
 import warnings
 from pathlib import Path
+from typing import Optional
 
 # ============================================================================
 # 2) サードパーティ import
 #    * import 順序を整理（標準 → サードパーティ → ローカル）
 # ============================================================================
 from pymatgen.core import Structure
+from pymatgen.io.vasp.sets import MPStaticSet
 from atomate2.vasp.flows.mp import MPGGADoubleRelaxStaticMaker
 from atomate2.vasp.jobs.mp import MPGGAStaticMaker
-from atomate2.vasp.sets.mp import MPGGAStaticSetGenerator
 #from atomate2.vasp.jobs.core import NonSCFMaker
 #from atomate2.vasp.powerups import update_vasp_custodian_handlers
 #from atomate2.vasp.powerups import update_user_potcar_functional
@@ -72,8 +73,13 @@ logging.getLogger("jobflow.managers.local").setLevel(logging.ERROR)
 # ============================================================================
 # 5) 定数（絶対パスは定数化 / PEP8: UPPER_SNAKE_CASE）
 # ============================================================================
-DB_PATH = Path("/home/afujii/coding/atomate_dft/data/DFT_result.json")
-RELAXED_POSCAR_DIR = Path("/home/afujii/coding/atomate_dft/data/DFT_relaxed")
+def env_path(name: str) -> Optional[Path]:
+    value = os.getenv(name)
+    return Path(value).expanduser() if value else None
+
+
+DB_PATH = env_path("SMOACS_DFT_DB_PATH")
+RELAXED_POSCAR_DIR = env_path("SMOACS_DFT_RELAXED_DIR")
 POSCAR_INPUT_DIR = Path("poscars")  # 入力 POSCAR 置き場（相対）
 
 
@@ -102,7 +108,29 @@ def load_structure_from_poscar(mp_id: str) -> Structure:
 
 def should_skip(mp_id: str) -> bool:
     """DBに mp_id があればスキップ。FORCE_RERUN=1 で強制実行。"""
+    if DB_PATH is None:
+        return False
     return record_exists(mp_id, DB_PATH) and os.getenv("FORCE_RERUN", "0") != "1"
+
+
+def make_bandgap_static_maker() -> MPGGAStaticMaker:
+    """Build a static maker compatible with atomate2 0.0.x and 0.1.x."""
+    user_incar_settings = {"NEDOS": 2001}
+    try:
+        from atomate2.vasp.sets.mp import MPGGAStaticSetGenerator
+
+        input_set_generator = MPGGAStaticSetGenerator(
+            user_incar_settings=user_incar_settings,
+        )
+    except ModuleNotFoundError:
+        input_set_generator = MPStaticSet(
+            force_gamma=True,
+            auto_metal_kpoints=True,
+            inherit_incar=False,
+            user_incar_settings=user_incar_settings,
+        )
+
+    return MPGGAStaticMaker(input_set_generator=input_set_generator)
 
 
 
@@ -129,11 +157,7 @@ def main() -> int:
     """旧バンドギャップ計算コード """
 
     # c) フロー生成（final static のみ NEDOS=2001）
-    static_maker = MPGGAStaticMaker(
-        input_set_generator=MPGGAStaticSetGenerator(
-            user_incar_settings={"NEDOS": 2001},
-        )
-    )
+    static_maker = make_bandgap_static_maker()
     flow = MPGGADoubleRelaxStaticMaker(static_maker=static_maker).make(structure)
 
     # d) Mongo不要の JobStore を用いてローカル実行
